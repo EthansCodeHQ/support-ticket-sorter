@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+output/
+.n8n-request.json
+.n8n-decision.json
+*.log
+npm-debug.log*

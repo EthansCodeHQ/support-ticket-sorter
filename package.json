@@ -1,0 +1,26 @@
+{
+  "name": "support-ticket-sorter",
+  "version": "0.2.0",
+  "private": true,
+  "description": "CLI that classifies synthetic support tickets with Gemini and drafts replies for human review.",
+  "license": "MIT",
+  "author": "Ethan Rash",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "start": "tsx src/cli.ts",
+    "dry-run": "tsx src/cli.ts --dry-run"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}
