@@ -1,0 +1,313 @@
+{
+  "name": "Support ticket approval",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 80]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-ticket-sorter",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "support-ticket-sorter",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Support ticket webhook"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const current = $input.first().json;\nconst body = current.body && typeof current.body === \"object\" && !Array.isArray(current.body) ? current.body : current;\nconst dryRun = body.dryRun === undefined ? true : body.dryRun;\nif (dryRun !== true && dryRun !== false) {\n  throw new Error(\"dryRun must be true or false.\");\n}\nreturn [{ json: { dryRun } }];"
+      },
+      "id": "validate-request",
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 180]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const dryRun = $(\"Validate Request\").first().json.dryRun;\nconst text = JSON.stringify({ dryRun });\nreturn [{\n  json: { dryRun },\n  binary: {\n    data: {\n      data: Buffer.from(text, \"utf8\").toString(\"base64\"),\n      mimeType: \"application/json\",\n      fileName: \"request.json\",\n    },\n  },\n}];"
+      },
+      "id": "request-json-file",
+      "name": "Build Request File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 180]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": ".n8n-request.json",
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "write-request-file",
+      "name": "Write Request File",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [940, 180]
+    },
+    {
+      "parameters": {
+        "command": "node n8n/run-cli.mjs"
+      },
+      "id": "run-ticket-sorter",
+      "name": "Run Ticket Sorter",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1160, 180]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nconst stdout = typeof item.stdout === \"string\" ? item.stdout : \"\";\nlet queue;\ntry {\n  queue = JSON.parse(stdout);\n} catch {\n  throw new Error(\"CLI did not print a review queue.\");\n}\nif (!queue || !Array.isArray(queue.items)) {\n  throw new Error(\"CLI did not print a review queue.\");\n}\nconst pending = queue.items.filter((entry) => entry && entry.status === \"PENDING_APPROVAL\" && entry.qa && entry.qa.passed === true && !entry.error);\nconst failed = queue.items.filter((entry) => entry && entry.status === \"FAILED\");\nconst blocked = queue.items.filter((entry) => entry && (entry.status === \"FAILED\" || entry.status === \"QA_FAILED\"));\nconst failureSummary = failed.map((entry) => entry.ticketId + \": \" + (entry.error || \"unknown error\")).join(\"; \");\nif (failed.length > 0 && pending.length === 0 && failed.length === queue.items.length) {\n  throw new Error(\"All tickets failed. \" + failureSummary);\n}\nif (pending.length === 0) {\n  return [{ json: { hasPending: false, blockedCount: blocked.length, failedCount: failed.length, failureSummary, blocked } }];\n}\nreturn pending.map((entry) => ({\n  json: {\n    hasPending: true,\n    ticketId: entry.ticketId,\n    subject: entry.subject,\n    draftReply: entry.draftReply,\n    status: entry.status,\n    qaPassed: entry.qa.passed,\n    failedCount: failed.length,\n    failureSummary,\n  },\n}));"
+      },
+      "id": "parse-queue",
+      "name": "Parse Queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1380, 180]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-pending",
+              "leftValue": "={{ $json.hasPending }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "pending-approval",
+      "name": "Pending Approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1600, 180]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "split-pending",
+      "name": "Split Pending",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1820, 40]
+    },
+    {
+      "parameters": {
+        "resume": "form",
+        "incomingAuthentication": "basicAuth",
+        "formTitle": "Approve this ticket draft",
+        "formDescription": "={{ 'Ticket: ' + $json.ticketId + '\\nSubject: ' + $json.subject + '\\n\\nDraft reply:\\n' + $json.draftReply + '\\n\\nApproval saves the draft locally. No message is sent.' }}",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Decision",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  { "option": "Approve" },
+                  { "option": "Reject" }
+                ]
+              },
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "human-approval",
+      "name": "Human Approval",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [2040, 40],
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Support ticket approval form"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const ticketId = String($(\"Split Pending\").item.json.ticketId || \"\").trim();\nconst raw = String($json.Decision || \"\").trim().toLowerCase();\nif (!/^[A-Za-z0-9_-]{1,40}$/.test(ticketId)) {\n  throw new Error(\"Ticket id contains a character that is not allowed.\");\n}\nif (raw !== \"approve\" && raw !== \"reject\") {\n  throw new Error(\"Decision must be Approve or Reject.\");\n}\nif ($(\"Split Pending\").item.json.status !== \"PENDING_APPROVAL\" || $(\"Split Pending\").item.json.qaPassed !== true) {\n  throw new Error(\"Only a QA-passing pending ticket can be decided here.\");\n}\nreturn { json: { ticketId, decision: raw } };"
+      },
+      "id": "validate-decision",
+      "name": "Validate Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2260, 40]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const decision = $input.first().json;\nconst text = JSON.stringify({ ticketId: decision.ticketId, decision: decision.decision });\nreturn [{\n  json: decision,\n  binary: {\n    data: {\n      data: Buffer.from(text, \"utf8\").toString(\"base64\"),\n      mimeType: \"application/json\",\n      fileName: \"decision.json\",\n    },\n  },\n}];"
+      },
+      "id": "build-decision-file",
+      "name": "Build Decision File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2480, 40]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": ".n8n-decision.json",
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "write-decision-file",
+      "name": "Write Decision File",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [2700, 40]
+    },
+    {
+      "parameters": {
+        "command": "node n8n/decide.mjs"
+      },
+      "id": "save-decision",
+      "name": "Save Decision",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [2920, 40]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "no-pending-outcome",
+              "name": "outcome",
+              "value": "={{ 'No ticket is waiting for approval. Failed tickets: ' + ($json.failedCount || 0) + '. ' + ($json.failureSummary || 'Failed and QA-failed tickets were left unchanged.') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "no-pending",
+      "name": "No Pending Tickets",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1820, 320]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "finished-outcome",
+              "name": "outcome",
+              "value": "Finished reviewing pending tickets. Approved drafts were saved locally. No message was sent.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "finished",
+      "name": "Finished",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2040, 220]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Validate Request", "type": "main", "index": 0 }]]
+    },
+    "Webhook": {
+      "main": [[{ "node": "Validate Request", "type": "main", "index": 0 }]]
+    },
+    "Validate Request": {
+      "main": [[{ "node": "Build Request File", "type": "main", "index": 0 }]]
+    },
+    "Build Request File": {
+      "main": [[{ "node": "Write Request File", "type": "main", "index": 0 }]]
+    },
+    "Write Request File": {
+      "main": [[{ "node": "Run Ticket Sorter", "type": "main", "index": 0 }]]
+    },
+    "Run Ticket Sorter": {
+      "main": [[{ "node": "Parse Queue", "type": "main", "index": 0 }]]
+    },
+    "Parse Queue": {
+      "main": [[{ "node": "Pending Approval?", "type": "main", "index": 0 }]]
+    },
+    "Pending Approval?": {
+      "main": [
+        [{ "node": "Split Pending", "type": "main", "index": 0 }],
+        [{ "node": "No Pending Tickets", "type": "main", "index": 0 }]
+      ]
+    },
+    "Split Pending": {
+      "main": [
+        [{ "node": "Finished", "type": "main", "index": 0 }],
+        [{ "node": "Human Approval", "type": "main", "index": 0 }]
+      ]
+    },
+    "Human Approval": {
+      "main": [[{ "node": "Validate Decision", "type": "main", "index": 0 }]]
+    },
+    "Validate Decision": {
+      "main": [[{ "node": "Build Decision File", "type": "main", "index": 0 }]]
+    },
+    "Build Decision File": {
+      "main": [[{ "node": "Write Decision File", "type": "main", "index": 0 }]]
+    },
+    "Write Decision File": {
+      "main": [[{ "node": "Save Decision", "type": "main", "index": 0 }]]
+    },
+    "Save Decision": {
+      "main": [[{ "node": "Split Pending", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
